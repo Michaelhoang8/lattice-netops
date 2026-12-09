@@ -1,0 +1,93 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint (ruff, yamllint, ansible-lint)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install ruff yamllint ansible-lint ansible-core
+      - run: ruff check src tests scripts && ruff format --check src tests scripts
+      - run: yamllint intent changes ansible .github
+      - name: ansible-lint
+        working-directory: ansible
+        run: ansible-lint --offline deploy.yml
+
+  unit:
+    name: Intent, IP plan and rendering
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: pytest -v tests/test_model.py
+      - run: lattice validate && lattice validate changes/add-vancouver-branch.yaml && ! lattice validate changes/bad-overlap.yaml
+      - run: lattice render --out build/configs && ls build/configs
+
+  lab:
+    name: Live lab (FRR routers in network namespaces, nftables, Ansible)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install FRR and tools
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y frr frr-pythontools iproute2 nftables iputils-ping
+          sudo systemctl stop frr || true
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - name: Lab tests (needs root for namespaces)
+        run: sudo -E env "PATH=$PATH" pytest -v tests/test_lab.py
+      - name: CLI end to end
+        run: |
+          export LATTICE_STATE=$RUNNER_TEMP/state
+          sudo -E env "PATH=$PATH" lattice deploy
+          sudo -E env "PATH=$PATH" lattice check
+          sudo -E env "PATH=$PATH" lattice trace pos-yeg pay-api
+          sudo -E env "PATH=$PATH" lattice apply changes/drain-wan-1.yaml
+          sudo -E env "PATH=$PATH" lattice trace pos-yeg db-yyz
+          sudo -E env "PATH=$PATH" lattice drift
+          sudo -E env "PATH=$PATH" lattice lab down
+
+  container:
+    name: Container (whole lab in one privileged container)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t lattice .
+      - run: docker run -d --name lattice --privileged -p 8080:8080 lattice
+      - name: Wait for every BGP and OSPF session to come up
+        run: |
+          for _ in $(seq 60); do
+            if curl -sf localhost:8080/api/state | jq -e '(.checks | length) > 0 and all(.checks[]; .ok)' >/dev/null; then
+              curl -sf localhost:8080/api/state | jq -c '[.checks[] | .name]'; exit 0
+            fi
+            sleep 3
+          done
+          docker logs lattice; exit 1
+      - name: Path trace through the API
+        run: curl -sf "localhost:8080/api/path?src=web-client&dst=pay-api" | jq -e '.ok'
+      - run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 lattice
+      - run: docker run --rm -v "$PWD:/src:ro" aquasec/trivy:0.77.0 config --ignorefile /src/.trivyignore --severity HIGH,CRITICAL --exit-code 1 /src

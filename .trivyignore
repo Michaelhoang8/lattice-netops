@@ -1,0 +1,3 @@
+# Dockerfile: the lab container must run as root (it creates network namespaces and runs routing daemons with
+# --privileged). It is a lab image, not something to expose.
+AVD-DS-0002
