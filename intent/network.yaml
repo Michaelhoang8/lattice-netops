@@ -1,0 +1,60 @@
+# Source of truth for the Kestrel Payments WAN (a fictional card-payments processor).
+# Everything else (IP plan, router configs, firewall rules, tests) is generated from this file.
+org: Kestrel Payments
+asn: 65100
+public_prefix: 203.0.113.0/24
+loopback_pool: 10.0.0.0/24
+p2p_pool: 10.255.0.0/24
+
+sites:
+  yeg: {name: Edmonton branch, x: 0.27, y: 0.17}
+  yyc: {name: Calgary DC, x: 0.36, y: 0.56}
+  yyz: {name: Toronto DC, x: 0.80, y: 0.58}
+  isp-a: {name: Upstream A, x: 0.08, y: 0.84}
+  isp-b: {name: Upstream B, x: 0.95, y: 0.88}
+
+routers:
+  isp-a:      {role: isp,  site: isp-a, asn: 64500, originate: [198.51.100.0/24]}
+  isp-b:      {role: isp,  site: isp-b, asn: 64510, originate: [192.0.2.0/24]}
+  yyc-edge:   {role: edge, site: yyc, firewall: internet-edge}
+  yyz-edge:   {role: edge, site: yyz, firewall: internet-edge}
+  yyc-core:   {role: core, site: yyc}
+  yyz-core:   {role: core, site: yyz}
+  branch-yeg: {role: branch, site: yeg}
+
+links:
+  - {a: isp-a, b: yyc-edge, name: Transit A}
+  - {a: isp-b, b: yyz-edge, name: Transit B}
+  - {a: isp-a, b: isp-b, name: Internet core}
+  - {a: yyc-edge, b: yyc-core, name: YYC edge-core}
+  - {a: yyz-edge, b: yyz-core, name: YYZ edge-core}
+  - {a: yyc-core, b: yyz-core, name: WAN-1 fibre, cost: 10}
+  - {a: yyc-edge, b: yyz-edge, name: WAN-2 backup, cost: 100}
+  - {a: branch-yeg, b: yyc-core, name: YEG primary, cost: 10}
+  - {a: branch-yeg, b: yyz-core, name: YEG secondary, cost: 50}
+
+segments:
+  - {router: yyc-edge, name: DMZ, prefix: 203.0.113.0/28, hosts: {pay-api: 203.0.113.10}}
+  - {router: yyz-core, name: Database, prefix: 10.30.0.0/24, hosts: {db-yyz: 10.30.0.10}}
+  - {router: branch-yeg, name: Store LAN, prefix: 10.20.1.0/24, hosts: {pos-yeg: 10.20.1.10}}
+  - {router: isp-a, name: Internet, prefix: 198.51.100.0/24, hosts: {web-client: 198.51.100.10}}
+
+policies:
+  internet-edge:
+    description: Traffic arriving from the internet on transit links
+    default: drop
+    rules:
+      - {name: Payments API over HTTPS, dst: 203.0.113.10, proto: tcp, port: 443, action: accept}
+      - {name: ICMP for path MTU and monitoring, proto: icmp, action: accept}
+
+tests:
+  reachability:
+    - {src: pos-yeg, dst: pay-api, expect: true}
+    - {src: pos-yeg, dst: db-yyz, expect: true}
+    - {src: db-yyz, dst: pay-api, expect: true}
+    - {src: web-client, dst: pay-api, expect: true}
+    - {src: web-client, dst: db-yyz, expect: false}
+  firewall:
+    - {src: web-client, dst: pay-api, port: 443, expect: allow}
+    - {src: web-client, dst: pay-api, port: 22, expect: deny}
+    - {src: pos-yeg, dst: pay-api, port: 22, expect: allow}

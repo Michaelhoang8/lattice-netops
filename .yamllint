@@ -1,0 +1,6 @@
+extends: relaxed
+rules:
+  line-length: {max: 160}
+  colons: disable
+  commas: disable
+  truthy: disable
