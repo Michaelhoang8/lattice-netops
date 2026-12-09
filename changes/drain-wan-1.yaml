@@ -1,0 +1,5 @@
+title: Drain WAN-1 for carrier maintenance
+description: The carrier is splicing the Calgary-Toronto fibre tonight. Raise its OSPF cost so traffic moves to the backup path before they start.
+author: mhoang
+link_overrides:
+  WAN-1 fibre: {cost: 1000}

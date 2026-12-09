@@ -1,0 +1,73 @@
+# Deploy the intended configuration with Ansible instead of the Lattice engine (same templates, same result).
+#   ansible-playbook -i ansible/inventory.py ansible/deploy.yml --check --diff   # dry run with diffs
+#   ansible-playbook -i ansible/inventory.py ansible/deploy.yml                  # apply + verify
+# Routers are network namespaces on this machine, so the connection is local and commands run through
+# vtysh -N <router> / ip netns exec. Against real gear the same play would use network_cli or SSH.
+- name: Push intended configuration to every router
+  hosts: routers
+  connection: local
+  gather_facts: false
+  serial: "{{ batch | default('100%') }}"
+  order: sorted
+  environment:
+    PYTHONWARNINGS: ignore
+  vars:
+    frr_dir: "/etc/frr/{{ inventory_hostname }}"
+    candidate: "{{ frr_dir }}/frr.conf.candidate"
+    reload: "/usr/bin/python3 /usr/lib/frr/frr-reload.py --pathspace {{ inventory_hostname }} --stdout"
+  tasks:
+    - name: Render FRR configuration from intent
+      ansible.builtin.template:
+        src: ../src/lattice/templates/frr.conf.j2
+        dest: "{{ candidate }}"
+        lstrip_blocks: true
+        mode: "0644"
+      check_mode: false  # a staging file next to the router's config, not the router itself
+      diff: false
+
+    - name: Work out the minimal set of commands (frr-reload --test)
+      ansible.builtin.command: "{{ reload }} --test {{ candidate }}"
+      register: delta
+      changed_when: false
+      check_mode: false
+
+    - name: Show pending commands
+      ansible.builtin.debug:
+        msg: "{{ delta.stdout_lines | select('match', '^(\\s|[a-z])') | list }}"
+      when: "'Lines To' in delta.stdout"
+
+    - name: Apply the delta
+      ansible.builtin.command: "{{ reload }} --reload {{ candidate }}"
+      when: "'Lines To' in delta.stdout"
+      changed_when: true
+
+    - name: Render firewall policy
+      ansible.builtin.copy:
+        content: "{{ lattice_firewall }}"
+        dest: "{{ frr_dir }}/nftables.candidate"
+        mode: "0644"
+      when: lattice_firewall is truthy
+
+    - name: Syntax-check and load firewall atomically
+      ansible.builtin.shell: >
+        ip netns exec lt-{{ inventory_hostname }} nft -c -f {{ frr_dir }}/nftables.candidate &&
+        ip netns exec lt-{{ inventory_hostname }} nft -f {{ frr_dir }}/nftables.candidate
+      when: lattice_firewall is truthy and not ansible_check_mode
+      changed_when: true
+
+- name: Verify routing after the push
+  hosts: routers
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Wait until every BGP session the design expects is Established
+      ansible.builtin.command: vtysh -N {{ inventory_hostname }} -c "show bgp ipv4 unicast summary json"
+      register: bgp
+      changed_when: false
+      check_mode: false
+      until: >-
+        (bgp.stdout | from_json).peers | default({}) | dict2items
+        | selectattr('value.state', 'equalto', 'Established') | list | length >= router.neighbors | length
+      retries: 15
+      delay: 2
+      when: router.neighbors | length > 0 and not ansible_check_mode

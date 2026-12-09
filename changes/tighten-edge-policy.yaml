@@ -1,0 +1,9 @@
+title: Tighten the internet edge policy
+description: Security review asked for an explicit SSH block at the internet edge. Rule list rewritten by hand.
+author: jdoe
+patch:
+  policies:
+    internet-edge:
+      rules:
+        - {name: Block SSH from the internet, proto: tcp, port: 22, action: drop}
+        - {name: ICMP for path MTU and monitoring, proto: icmp, action: accept}

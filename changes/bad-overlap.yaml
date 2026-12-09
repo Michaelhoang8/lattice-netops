@@ -1,0 +1,6 @@
+title: Add a lab LAN in Edmonton
+description: Uses an address range that is already in use, so validation rejects it before anything is touched.
+author: jdoe
+patch:
+  segments:
+    - {router: branch-yeg, name: Lab LAN, prefix: 10.255.0.0/26, hosts: {lab-pc: 10.255.0.40}}

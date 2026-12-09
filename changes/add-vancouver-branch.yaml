@@ -1,0 +1,18 @@
+title: Add the Vancouver branch (YVR)
+description: New store in Vancouver, dual-homed to both data centres. Point-of-sale terminals must reach the payments API and the database.
+author: mhoang
+patch:
+  sites:
+    yvr: {name: Vancouver branch, x: 0.12, y: 0.40}
+  routers:
+    branch-yvr: {role: branch, site: yvr}
+  links:
+    - {a: branch-yvr, b: yyc-core, name: YVR primary, cost: 10}
+    - {a: branch-yvr, b: yyz-core, name: YVR secondary, cost: 60}
+  segments:
+    - {router: branch-yvr, name: YVR store LAN, prefix: 10.20.2.0/24, hosts: {pos-yvr: 10.20.2.10}}
+  tests:
+    reachability:
+      - {src: pos-yvr, dst: pay-api, expect: true}
+      - {src: pos-yvr, dst: db-yyz, expect: true}
+      - {src: pos-yvr, dst: pos-yeg, expect: true}
